@@ -258,8 +258,15 @@ class PairDialog(QDialog):
         advl.addRow(self.check_access)
         advl.addRow("Extra rclone flags:", self.extra)
         self.adv = adv
-        adv.toggled.connect(lambda on: [w.setVisible(on) for w in (self.check_access, self.extra,
-                                                                    advl.labelForField(self.extra))])
+        adv_widgets = (self.check_access, self.extra, advl.labelForField(self.extra))
+
+        def show_advanced(on: bool):
+            for w in adv_widgets:
+                w.setVisible(on)
+            adv.setFlat(not on)  # collapsed: just the checkbox title, no empty frame
+            self.adjustSize()
+
+        adv.toggled.connect(show_advanced)
 
         self.error = QLabel()
         self.error.setStyleSheet("color: #da4453")

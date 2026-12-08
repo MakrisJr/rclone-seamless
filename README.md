@@ -8,6 +8,10 @@ The aim is to make a cloud folder on Linux feel like the official clients on Win
 files sync on their own, the last changes are saved before shutdown, and a tray icon shows
 the state.
 
+<p align="center">
+  <img src="docs/screenshots/settings-folders.png" width="720" alt="Settings window listing three synced folders (OneDrive, Google Drive and Dropbox) with their last sync status">
+</p>
+
 ## Features
 
 - **Automatic sync** of one or more folder pairs, every 10 minutes by default (set per pair).
@@ -20,6 +24,11 @@ the state.
   - left-click to sync now;
   - **Sync, then sleep**, which suspends only after a successful sync;
   - open the folder, view the live log, pause automatic sync, open Settings.
+
+  <img src="docs/screenshots/tray-menu.png" width="300" alt="Tray menu: status line, Sync all now, Sync all then sleep, one submenu per folder with its last sync time, Show sync log, Pause automatic sync, Settings, Quit">
+  <br>
+  <img src="docs/screenshots/tray-states.png" width="480" alt="The tray icon in its four states: up to date (no badge), syncing (blue arrow badge), sync failed (red exclamation badge), paused (grey pause badge)">
+
 - **Settings window** to add, edit and remove synced folders (with folder pickers for both this
   computer and the cloud), choose the interval and conflict rule, and turn features on or off.
   You can also edit a plain config file by hand.
@@ -75,6 +84,8 @@ pipx install git+https://github.com/MakrisJr/rclone-seamless.git
 3. On **Synced folders**, click **Add…** and pick a folder on this computer, the cloud account
    and the folder in the cloud. Then click **Save**.
 
+   <img src="docs/screenshots/folder-dialog.png" width="520" alt="Edit synced folder dialog: local folder with Browse, cloud account dropdown with New remote, cloud folder with Browse, name, optional own interval, and the rule for files changed on both sides">
+
    Before the first sync of a new folder, the window lists the files it will copy and asks you to
    confirm. The first sync merges both sides and deletes nothing. Saving then starts the
    background sync, the shutdown and wake syncs, and the tray icon.
@@ -96,7 +107,12 @@ by hand later, run `rclone-seamless apply`.
 
 ## Configuration
 
-`~/.config/rclone-seamless/config.toml`. The Settings window reads and writes this file. When it
+Everything below can be changed on the Settings window's **General** tab or per folder, or by
+hand in the config file.
+
+<img src="docs/screenshots/settings-general.png" width="640" alt="General settings: sync interval, sync at logout/shutdown/restart, sync after waking from sleep, failure notifications, show tray icon, current shutdown sync time limit, tray icon name">
+
+The file is `~/.config/rclone-seamless/config.toml`. The Settings window reads and writes this file. When it
 saves, it rewrites the file in a standard layout, so comments you added by hand are dropped. The
 previous version is kept as `config.toml.bak`.
 
@@ -183,6 +199,20 @@ it by up to 30 minutes instead of 2.
   ```bash
   rclone-seamless sync NAME -- --resync
   ```
+
+## Screenshots
+
+The images in `docs/screenshots/` use demo folders and accounts, and are generated with:
+
+```bash
+python3 tools/screenshots.py
+```
+
+On KDE Plasma with Spectacle and numpy installed, each window briefly appears on screen and is
+captured with its title bar and shadow, so don't click anything while it runs. Every capture is
+checked to really contain the app's window, and is deleted and retried if it doesn't.
+`--flat` renders the windows without decorations and never shows anything on screen. Neither
+mode touches rclone, systemd or your config.
 
 ## License
 

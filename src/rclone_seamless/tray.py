@@ -6,9 +6,9 @@ import sys
 from datetime import datetime
 from importlib import resources
 
-from PyQt6.QtCore import QRect, QRectF, Qt, QTimer, QUrl
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
 from PyQt6.QtDBus import QDBusConnection, QDBusInterface
-from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_ID, desktop, notify
@@ -134,25 +134,38 @@ def badge(base: QIcon, kind: str | None) -> QIcon:
         pm.fill(Qt.GlobalColor.transparent)
     if not kind:
         return QIcon(pm)
-    theme = {"syncing": "state-sync", "failed": "state-error", "paused": "state-pause"}[kind]
+    # Drawn by hand rather than taken from the icon theme: themes disagree on these
+    # (Papirus' "state-error" is green), and the badge colour must mean the same everywhere.
+    color = {"syncing": "#3daee9", "failed": "#da4453", "paused": "#7f8c8d"}[kind]
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    b = int(size * 0.55)
-    rect = QRect(size - b, size - b, b, b)
-    if QIcon.hasThemeIcon(theme):
-        QIcon.fromTheme(theme).paint(p, rect, Qt.AlignmentFlag.AlignCenter)
-    else:  # draw a simple coloured dot with a glyph
-        color = {"syncing": "#3daee9", "failed": "#da4453", "paused": "#7f8c8d"}[kind]
-        glyph = {"syncing": "↻", "failed": "!", "paused": "Ⅱ"}[kind]
-        p.setPen(QPen(QColor("white"), 3))
-        p.setBrush(QColor(color))
-        p.drawEllipse(QRectF(rect).adjusted(2, 2, -2, -2))
-        f = QFont()
-        f.setBold(True)
-        f.setPixelSize(int(b * 0.6))
-        p.setFont(f)
-        p.setPen(QColor("white"))
-        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
+    b = size * 0.56
+    r = QRectF(size - b, size - b, b, b).adjusted(1.5, 1.5, -1.5, -1.5)
+    p.setPen(QPen(QColor("white"), 3))
+    p.setBrush(QColor(color))
+    p.drawEllipse(r)
+    c, u = r.center(), r.width() / 10  # centre and a unit for the symbol
+    white = QColor("white")
+    if kind == "syncing":  # circular arrow
+        p.setPen(QPen(white, 1.6 * u, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        arc = QRectF(c.x() - 2.8 * u, c.y() - 2.8 * u, 5.6 * u, 5.6 * u)
+        p.drawArc(arc, 60 * 16, 280 * 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(white)
+        tip = QPointF(c.x() + 1.4 * u, c.y() - 2.45 * u)  # arrowhead at the arc's start
+        p.drawPolygon(QPolygonF([tip + QPointF(-2.2 * u, -1.6 * u), tip + QPointF(1.0 * u, 0.0),
+                                 tip + QPointF(-1.4 * u, 2.0 * u)]))
+    elif kind == "failed":  # exclamation mark
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(white)
+        p.drawRoundedRect(QRectF(c.x() - 0.85 * u, c.y() - 3.4 * u, 1.7 * u, 4.4 * u), 0.8 * u, 0.8 * u)
+        p.drawEllipse(QPointF(c.x(), c.y() + 2.5 * u), 1.0 * u, 1.0 * u)
+    else:  # paused: two bars
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(white)
+        for dx in (-1.9, 0.6):
+            p.drawRoundedRect(QRectF(c.x() + dx * u, c.y() - 2.6 * u, 1.3 * u, 5.2 * u), 0.4 * u, 0.4 * u)
     p.end()
     return QIcon(pm)
 
