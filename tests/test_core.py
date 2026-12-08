@@ -112,6 +112,27 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(unit_path("rclone-seamless@my_pair.service"),
                          "/org/freedesktop/systemd1/unit/rclone_2dseamless_40my_5fpair_2eservice")
 
+    def test_suspend_uses_system_scope(self):
+        # `systemctl --user suspend` fails ("Bad action for --user mode"), silently breaking
+        # "Sync, then sleep". Suspend must go through the system manager / logind.
+        try:
+            from rclone_seamless import tray
+        except ImportError:
+            self.skipTest("PyQt6 not installed")
+        from unittest import mock
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(tray.subprocess, "run", return_value=done) as run, \
+                mock.patch.object(tray.notify, "send") as send:
+            tray.suspend_now()
+        self.assertEqual(run.call_args.args[0], ["systemctl", "suspend"])
+        send.assert_not_called()
+        failed = subprocess.CompletedProcess([], 1, "", "Access denied")
+        with mock.patch.object(tray.subprocess, "run", return_value=failed), \
+                mock.patch.object(tray.notify, "send") as send:
+            tray.suspend_now()
+        send.assert_called_once()
+        self.assertIn("Access denied", send.call_args.args[1])
+
 
 @unittest.skipUnless(HAVE_RCLONE, "rclone not installed")
 class EndToEndTests(unittest.TestCase):

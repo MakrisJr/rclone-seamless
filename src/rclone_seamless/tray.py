@@ -36,6 +36,14 @@ def systemctl(*args: str) -> None:
     subprocess.Popen(["systemctl", "--user", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def suspend_now() -> None:
+    """Suspend via logind. Not `systemctl --user suspend`: that fails ("Bad action for --user mode")."""
+    r = subprocess.run(["systemctl", "suspend"], capture_output=True, text=True)
+    if r.returncode != 0:
+        notify.send("Could not go to sleep", r.stderr.strip() or f"systemctl suspend exited {r.returncode}",
+                    icon="dialog-warning", urgency="critical")
+
+
 class UnitWatch:
     """Reads a systemd user unit's properties over D-Bus (no process spawning per poll)."""
 
@@ -260,7 +268,7 @@ class Tray:
                 self.sleep_pending = None
                 if self.sleep_ok:
                     notify.send("Synced", "Going to sleep now.", transient=True)
-                    QTimer.singleShot(1500, lambda: systemctl("suspend"))
+                    QTimer.singleShot(1500, suspend_now)
                 else:
                     notify.send("Sync failed — not going to sleep",
                                 "Check the sync log from the tray menu, or sleep as usual.",
