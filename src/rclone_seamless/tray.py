@@ -1,7 +1,6 @@
 """System tray icon: shows sync state and offers Sync now / Sync, then sleep / pause / log."""
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -12,19 +11,11 @@ from PyQt6.QtDBus import QDBusConnection, QDBusInterface
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import APP_ID, notify
+from . import APP_ID, desktop, notify
 from .config import ConfigError, Pair, Settings, config_path, load
 
 POLL_MS = 1500
 RUNNING = ("activating", "active", "deactivating", "reloading")
-
-# (executable, args before the command) for "Show sync log"
-TERMINALS = [
-    ("x-terminal-emulator", ["-e"]), ("konsole", ["--hold", "-e"]), ("gnome-terminal", ["--"]),
-    ("kgx", ["-e"]), ("ptyxis", ["--"]), ("xfce4-terminal", ["--hold", "-x"]), ("alacritty", ["-e"]),
-    ("kitty", []), ("foot", []), ("wezterm", ["start", "--"]), ("xterm", ["-hold", "-e"]),
-]
-
 
 def unit_path(unit: str) -> str:
     """systemd D-Bus object path for a unit name (every non-alphanumeric byte -> _xx)."""
@@ -169,25 +160,30 @@ def badge(base: QIcon, kind: str | None) -> QIcon:
 class Tray:
     def __init__(self, app: QApplication, settings: Settings):
         self.app = app
-        self.settings = settings
-        self.pairs = [PairState(p) for p in settings.pairs]
+        self.settings_window = None
         self.sleep_pending: set[str] | None = None  # pairs that must finish before suspending
         self.sleep_ok = True
-
-        base = QIcon.fromTheme(settings.icon) if settings.icon and QIcon.hasThemeIcon(settings.icon) else QIcon()
-        if base.isNull():
-            base = QIcon.fromTheme(APP_ID, bundled_icon())
-        self.icons = {k: badge(base, k) for k in (None, "syncing", "failed", "paused")}
-
-        self.tray = QSystemTrayIcon(self.icons[None])
+        self.tray = QSystemTrayIcon()
         self.tray.activated.connect(self.on_activated)
-        self.build_menu()
+        self.load_settings(settings)
         self.poll()
         self.tray.show()
 
         self.timer = QTimer()
         self.timer.timeout.connect(self.poll)
         self.timer.start(POLL_MS)
+
+    def load_settings(self, settings: Settings):
+        """(Re)build pairs, icons and menu from settings. Used at start and after Settings → Save."""
+        self.settings = settings
+        self.pairs = [PairState(p) for p in settings.pairs]
+        self.sleep_pending = None
+        base = QIcon.fromTheme(settings.icon) if settings.icon and QIcon.hasThemeIcon(settings.icon) else QIcon()
+        if base.isNull():
+            base = QIcon.fromTheme(APP_ID, bundled_icon())
+        self.icons = {k: badge(base, k) for k in (None, "syncing", "failed", "paused")}
+        self.tray.setIcon(self.icons[None])
+        self.build_menu()
 
     # ----- menu -----
     def build_menu(self):
@@ -210,7 +206,7 @@ class Tray:
         self._act(m, "Show sync log", "utilities-terminal", self.show_log)
         self.pause = self._act(m, "Pause automatic sync (until next login)", "media-playback-pause", self.toggle_pause)
         self.pause.setCheckable(True)
-        self._act(m, "Edit settings…", "configure", self.edit_settings)
+        self._act(m, "Settings…", "configure", self.open_settings)
         m.addSeparator()
         self._act(m, "Quit tray icon", "application-exit", self.app.quit)
         self.menu = m
@@ -252,7 +248,7 @@ class Tray:
                 state = "syncing…" if ps.busy else ps.when()
                 self.pair_menus[ps.pair.name].setTitle(f"{ps.pair.name} — {state}")
         if not self.pairs:
-            key, text = "failed", f"No folder pairs configured in {config_path()}"
+            key, text = "failed", "No synced folders yet: open Settings to add one"
 
         self.tray.setIcon(self.icons[key])
         tip = text if len(self.pairs) <= 1 else text + "\n" + "\n".join(
@@ -281,7 +277,7 @@ class Tray:
     # ----- actions -----
     def on_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            self.sync_now()
+            self.sync_now() if self.pairs else self.open_settings()
 
     def sync_now(self, which=None):
         for ps in (which or self.pairs):
@@ -307,15 +303,33 @@ class Tray:
         for ps in self.pairs:
             cmd += ["-u", f"rclone-seamless@{ps.pair.name}.service", "-u", f"rclone-seamless-shutdown@{ps.pair.name}.service"]
         cmd += ["-u", "rclone-seamless-wake.service"]
-        for exe, pre in TERMINALS:
-            if shutil.which(exe):
-                subprocess.Popen([exe, *pre, *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return
-        notify.send("No terminal found", " ".join(cmd), icon="dialog-warning")
+        if not desktop.open_in_terminal(cmd):
+            notify.send("No terminal found", " ".join(cmd), icon="dialog-warning")
 
-    def edit_settings(self):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(config_path())))
-        notify.send("Edit, save, then apply", f"Run `{APP_ID} apply` after changing the settings.", transient=True)
+    def open_settings(self):
+        from .settings import SettingsDialog  # imported lazily: only needed when opened
+        if self.settings_window is not None:
+            self.settings_window.raise_()
+            self.settings_window.activateWindow()
+            return
+        try:
+            current = load()  # the file may have been edited by hand since we started
+        except ConfigError:
+            current = None   # the dialog shows the error
+        w = SettingsDialog(current, from_tray=True)
+        w.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        w.saved.connect(self.on_settings_saved)
+        w.destroyed.connect(lambda: setattr(self, "settings_window", None))
+        self.settings_window = w
+        w.show()
+
+    def on_settings_saved(self, settings: Settings):
+        if not settings.tray:
+            notify.send("Tray icon turned off", f"Run `{APP_ID} settings` to open Settings again.", transient=True)
+            QTimer.singleShot(500, self.app.quit)
+            return
+        self.load_settings(settings)
+        self.poll()
 
 
 def main() -> int:

@@ -158,8 +158,12 @@ def instances(prefix: str, suffix: str) -> set[str]:
     return names
 
 
-def apply(settings: Settings, *, start: bool = True, log=print) -> None:
-    """Make the systemd user units match the config."""
+def apply(settings: Settings, *, start: bool = True, log=print, from_tray: bool = False) -> None:
+    """Make the systemd user units match the config.
+
+    from_tray: called from inside the running tray (Settings window). Don't restart or stop the
+    tray service then; the tray reloads its settings itself, or quits if it was turned off.
+    """
     udir = user_unit_dir()
     if system_units_installed():
         log("Using system-wide units from the package.")
@@ -207,8 +211,11 @@ def apply(settings: Settings, *, start: bool = True, log=print) -> None:
     (enable if settings.sync_on_wake and wanted else disable)("rclone-seamless-wake.service")
     if settings.tray and wanted:
         enable("rclone-seamless-tray.service")
-        if start:
+        if start and not from_tray:
             systemctl("try-restart", "rclone-seamless-tray.service")  # pick up config changes
+    elif from_tray:
+        systemctl("disable", "rclone-seamless-tray.service")  # the tray quits by itself
+        log("disabled rclone-seamless-tray.service")
     else:
         disable("rclone-seamless-tray.service")
     systemctl("daemon-reload")

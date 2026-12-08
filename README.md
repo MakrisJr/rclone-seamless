@@ -19,7 +19,10 @@ the state.
   - a badge for syncing, failed and paused;
   - left-click to sync now;
   - **Sync, then sleep**, which suspends only after a successful sync;
-  - open the folder, view the live log, pause automatic sync, edit settings.
+  - open the folder, view the live log, pause automatic sync, open Settings.
+- **Settings window** to add, edit and remove synced folders (with folder pickers for both this
+  computer and the cloud), choose the interval and conflict rule, and turn features on or off.
+  You can also edit a plain config file by hand.
 - **Safe by default:**
   - an `RCLONE_TEST` marker must exist on both sides, so it never syncs against an empty or
     unmounted folder;
@@ -61,31 +64,41 @@ pipx install git+https://github.com/MakrisJr/rclone-seamless.git
 
 ## Quick start
 
-1. Create an rclone remote if you don't have one, for example for OneDrive:
+1. Connect your cloud account to rclone if you haven't yet, for example for OneDrive:
    ```bash
    rclone config
    ```
-2. Write an example config and edit it:
+2. Open the Settings window, from the app menu ("Seamless rclone" → Settings) or with:
    ```bash
-   rclone-seamless init
+   rclone-seamless settings
    ```
-   ```bash
-   $EDITOR ~/.config/rclone-seamless/config.toml
-   ```
-3. Run the first sync and start everything:
-   ```bash
-   rclone-seamless setup
-   ```
+3. On **Synced folders**, click **Add…** and pick a folder on this computer, the cloud account
+   and the folder in the cloud. Then click **Save**.
 
-   For each pair, `setup` checks the remote, creates the `RCLONE_TEST` markers, previews the
-   first sync and asks before running it. The first sync merges both sides and deletes nothing.
-   It then installs and starts the systemd units and the tray icon.
+   Before the first sync of a new folder, the window lists the files it will copy and asks you to
+   confirm. The first sync merges both sides and deletes nothing. Saving then starts the
+   background sync, the shutdown and wake syncs, and the tray icon.
 
-After editing the config, run `rclone-seamless apply`.
+### Without the window
+
+```bash
+rclone-seamless init
+```
+```bash
+$EDITOR ~/.config/rclone-seamless/config.toml
+```
+```bash
+rclone-seamless setup
+```
+
+`setup` does the same checks, preview and confirmation in the terminal. After editing the config
+by hand later, run `rclone-seamless apply`.
 
 ## Configuration
 
-`~/.config/rclone-seamless/config.toml`:
+`~/.config/rclone-seamless/config.toml`. The Settings window reads and writes this file. When it
+saves, it rewrites the file in a standard layout, so comments you added by hand are dropped. The
+previous version is kept as `config.toml.bak`.
 
 ```toml
 [general]
@@ -116,6 +129,7 @@ interval = "30min"
 
 | Command | What it does |
 | --- | --- |
+| `rclone-seamless settings` | Open the Settings window |
 | `rclone-seamless init` | Write an example config |
 | `rclone-seamless setup [PAIR…] [--yes]` | First sync, then install and start the services |
 | `rclone-seamless apply` | Update the services after editing the config |

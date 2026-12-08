@@ -1,8 +1,10 @@
 """Loading and validating ~/.config/rclone-seamless/config.toml."""
 from __future__ import annotations
 
+import json
 import os
 import re
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +37,7 @@ class Pair:
     check_access: bool = True
     conflict_resolve: str = "newer"
     extra_args: list[str] = field(default_factory=list)
+    interval_set: bool = False          # True if this pair sets its own interval
 
     @property
     def remote_is_local_path(self) -> bool:
@@ -112,11 +115,90 @@ def parse(data: dict) -> Settings:
             local=Path(os.path.expandvars(os.path.expanduser(raw["local"]))),
             remote=raw["remote"],
             interval=_timespan(raw.get("interval", s.interval), where),
+            interval_set="interval" in raw,
             check_access=_bool(raw, "check_access", True, where),
             conflict_resolve=resolve,
             extra_args=extra,
         ))
     return s
+
+
+CONFLICT_CHOICES = ("newer", "older", "larger", "smaller", "path1", "path2", "none")
+DEFAULTS = Settings()
+
+_UNIT_SECONDS = {"us": 1e-6, "ms": 1e-3, "s": 1, "sec": 1, "m": 60, "min": 60,
+                 "h": 3600, "hr": 3600, "d": 86400, "w": 604800, None: 1}
+
+
+def timespan_minutes(span: str) -> int:
+    """Rough minutes in a systemd time span ("1h 30min" -> 90); at least 1."""
+    total = 0.0
+    for num, unit in re.findall(r"(\d+)\s*(us|ms|sec|min|hr|s|m|h|d|w)?", span):
+        total += int(num) * _UNIT_SECONDS[unit or None]
+    return max(1, round(total / 60))
+
+
+def minutes_span(minutes: int) -> str:
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}min"
+
+
+def _tstr(v: str) -> str:
+    return json.dumps(v, ensure_ascii=False)  # JSON strings are valid TOML basic strings
+
+
+def _tpath(p: Path) -> str:
+    home = os.path.expanduser("~")
+    s = str(p)
+    if s == home or s.startswith(home + os.sep):
+        s = "~" + s[len(home):]
+    return _tstr(s)
+
+
+def dump(s: Settings) -> str:
+    """Serialise settings back to TOML (only non-default values for optional keys)."""
+    out = [
+        "# rclone-seamless configuration (written by the Settings window).",
+        "# You can also edit it by hand; run `rclone-seamless apply` afterwards.",
+        "",
+        "[general]",
+        f"interval = {_tstr(s.interval)}",
+        f"sync_on_shutdown = {str(s.sync_on_shutdown).lower()}",
+        f"sync_on_wake = {str(s.sync_on_wake).lower()}",
+        f"notify_on_failure = {str(s.notify_on_failure).lower()}",
+        f"tray = {str(s.tray).lower()}",
+    ]
+    if s.icon:
+        out.append(f"icon = {_tstr(s.icon)}")
+    if s.rclone != DEFAULTS.rclone:
+        out.append(f"rclone = {_tstr(s.rclone)}")
+    for p in s.pairs:
+        out += ["", "[[pair]]", f"name = {_tstr(p.name)}", f"local = {_tpath(p.local)}",
+                f"remote = {_tstr(p.remote)}"]
+        if p.interval_set:
+            out.append(f"interval = {_tstr(p.interval)}")
+        if not p.check_access:
+            out.append("check_access = false")
+        if p.conflict_resolve != "newer":
+            out.append(f"conflict_resolve = {_tstr(p.conflict_resolve)}")
+        if p.extra_args:
+            out.append("extra_args = [" + ", ".join(_tstr(a) for a in p.extra_args) + "]")
+    return "\n".join(out) + "\n"
+
+
+def save(s: Settings, path: Path | None = None) -> Path:
+    """Validate by re-parsing, keep one .bak of the previous file, then replace atomically."""
+    path = path or config_path()
+    text = dump(s)
+    parse(tomllib.loads(text))  # raises ConfigError if we would write something invalid
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        backup = path.with_name(path.name + ".bak")
+        backup.write_bytes(path.read_bytes())
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".config-", suffix=".toml")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return path
 
 
 def load(path: Path | None = None) -> Settings:
@@ -125,7 +207,7 @@ def load(path: Path | None = None) -> Settings:
         with open(path, "rb") as f:
             data = tomllib.load(f)
     except FileNotFoundError:
-        raise ConfigError(f"no config file at {path}; run `{APP_ID} init` to create one") from None
+        raise ConfigError(f"no config file at {path}; run `{APP_ID} settings` (or `{APP_ID} init`) to create one") from None
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}") from None
     return parse(data)

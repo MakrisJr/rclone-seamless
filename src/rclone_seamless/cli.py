@@ -8,8 +8,10 @@ import sys
 
 from . import APP_ID, __version__
 from .config import EXAMPLE, ConfigError, Pair, Settings, config_path, load
+from . import desktop, pairsetup
 from . import sync as syncmod
 from . import units
+from .pairsetup import needs_resync  # noqa: F401  (re-exported for tests/scripts)
 
 USER_TIMEOUT_HINT = f"""\
 Note: systemd gives your whole user session 2 minutes to stop at shutdown, which also caps
@@ -30,10 +32,6 @@ def confirm(question: str, assume_yes: bool) -> bool:
     return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
 
 
-def rclone(settings: Settings, *args: str, capture: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run([settings.rclone, *args], capture_output=capture, text=True)
-
-
 # ---------------- commands ----------------
 
 def cmd_init(a) -> int:
@@ -44,60 +42,36 @@ def cmd_init(a) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(EXAMPLE)
     print(f"Wrote an example config to {path}\n"
-          f"Edit it (set local folder and remote for each [[pair]]), then run:  {APP_ID} setup")
+          f"Edit it (set local folder and remote for each [[pair]]), then run:  {APP_ID} setup\n"
+          f"Or skip this and use the Settings window:  {APP_ID} settings")
     return 0
-
-
-def needs_resync(settings: Settings, pair: Pair) -> tuple[bool, str]:
-    r = subprocess.run(syncmod.bisync_command(settings, pair, ["--dry-run"]), capture_output=True, text=True)
-    out = r.stdout + r.stderr
-    return (r.returncode != 0 and "--resync" in out), out
 
 
 def setup_pair(settings: Settings, pair: Pair, assume_yes: bool) -> bool:
     print(f"\n== {pair.name}: {pair.local}  <->  {pair.remote}")
-    if not pair.remote_is_local_path:
-        remote_name = pair.remote.split(":", 1)[0] + ":"
-        remotes = rclone(settings, "listremotes").stdout.split()
-        if remote_name not in remotes:
-            print(f"  rclone has no remote called {remote_name!r}. Create it with `rclone config` first.")
+    try:
+        for note in pairsetup.prepare(settings, pair):
+            print(f"  {note}")
+        resync, _ = pairsetup.needs_resync(settings, pair)
+        if not resync:
+            print("  already initialised (bisync history found).")
+            return True
+        print("  First sync: both sides will be merged. Nothing is deleted; files that differ\n"
+              "  are copied so both sides end up with the newer version. Files to copy:")
+        files = pairsetup.resync_preview(settings, pair)
+        for f in files[:15]:
+            print(f"    {f}")
+        if len(files) > 15:
+            print(f"    … and {len(files) - 15} more")
+        if not files:
+            print("    (none)")
+        if not confirm("  Run the first sync now?", assume_yes):
+            print("  skipped; run setup again when ready.")
             return False
-    r = rclone(settings, "mkdir", pair.remote)
-    if r.returncode != 0:
-        print(f"  cannot reach {pair.remote}:\n{r.stderr.strip()}")
+        rc, _ = pairsetup.run_resync(settings, pair)
+    except pairsetup.SetupError as e:
+        print(f"  {e}")
         return False
-    pair.local.mkdir(parents=True, exist_ok=True)
-
-    if pair.check_access:
-        marker = pair.local / "RCLONE_TEST"
-        if not marker.exists():
-            marker.touch()
-            print(f"  created {marker} (access check marker; keep it)")
-        r = rclone(settings, "touch", f"{pair.remote.rstrip('/')}/RCLONE_TEST")
-        if r.returncode != 0:
-            print(f"  could not create RCLONE_TEST on the remote:\n{r.stderr.strip()}")
-            return False
-
-    resync, out = needs_resync(settings, pair)
-    if not resync:
-        print("  already initialised (bisync history found).")
-        return True
-
-    print("  First sync: both sides will be merged. Nothing is deleted; files that differ\n"
-          "  are copied so both sides end up with the newer version. Preview:")
-    preview = subprocess.run(syncmod.bisync_command(settings, pair, ["--resync", "--dry-run"]),
-                             capture_output=True, text=True)
-    lines = [l for l in (preview.stdout + preview.stderr).splitlines() if "Skipped copy" in l or "Skipped" in l]
-    for l in lines[:15]:
-        print("   ", l.split(": ", 1)[-1] if ": " in l else l)
-    if len(lines) > 15:
-        print(f"    … and {len(lines) - 15} more")
-    if not lines:
-        print("    (no copies needed)")
-    if not confirm("  Run the first sync now?", assume_yes):
-        print("  skipped; run setup again when ready.")
-        return False
-    rc = subprocess.call(syncmod.bisync_command(settings, pair, ["--resync"]))
     if rc != 0:
         print(f"  first sync failed (exit {rc}).")
         return False
@@ -126,7 +100,8 @@ def cmd_setup(a) -> int:
     units.apply(settings)
     print("\nDone. Syncing in the background" +
           (", with a tray icon." if settings.tray else "."))
-    if settings.sync_on_shutdown:
+    limit = desktop.shutdown_limit_minutes()
+    if settings.sync_on_shutdown and (limit is None or limit < 30):
         print("\n" + USER_TIMEOUT_HINT)
     return 0
 
@@ -187,6 +162,11 @@ def cmd_uninstall(a) -> int:
     return 0
 
 
+def cmd_settings(a) -> int:
+    from .settings import main
+    return main()
+
+
 def cmd_tray(a) -> int:
     from .tray import main
     return main()
@@ -220,8 +200,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("status", help="last and next sync for each pair").set_defaults(fn=cmd_status)
     sub.add_parser("uninstall", help="stop and remove the services (keeps config and files)").set_defaults(fn=cmd_uninstall)
+    sub.add_parser("settings", help="open the Settings window").set_defaults(fn=cmd_settings)
     sub.add_parser("tray", help="run the tray icon (normally started by its service)").set_defaults(fn=cmd_tray)
-    sub.add_parser("wake-listener", help=argparse.SUPPRESS).set_defaults(fn=cmd_wake)
+    sub.add_parser("wake-listener").set_defaults(fn=cmd_wake)  # used by rclone-seamless-wake.service
 
     argv = list(sys.argv[1:] if argv is None else argv)
     passthrough: list[str] = []

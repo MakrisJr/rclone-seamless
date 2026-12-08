@@ -8,3 +8,9 @@ Exec=systemctl --user start rclone-seamless-tray.service
 Terminal=false
 Categories=Network;FileTransfer;
 Keywords=rclone;sync;cloud;onedrive;dropbox;gdrive;bisync;
+Actions=settings;
+
+[Desktop Action settings]
+Name=Settings
+Icon=configure
+Exec=rclone-seamless settings
