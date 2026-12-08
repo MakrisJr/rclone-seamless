@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rclone-seamless"
+dynamic = ["version"]
+description = "Background two-way sync for rclone remotes (OneDrive, Google Drive, Dropbox, ...) with systemd timers, shutdown/wake sync and a system tray icon"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["PyQt6>=6.4"]
+keywords = ["rclone", "bisync", "sync", "onedrive", "tray", "systemd", "kde", "linux"]
+classifiers = [
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Archiving :: Mirroring",
+]
+
+[project.urls]
+Homepage = "https://github.com/MakrisJr/rclone-seamless"
+Issues = "https://github.com/MakrisJr/rclone-seamless/issues"
+
+[project.scripts]
+rclone-seamless = "rclone_seamless.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "rclone_seamless.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+rclone_seamless = ["data/*"]

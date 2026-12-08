@@ -1,0 +1,42 @@
+# Maintainer: MakrisJr <https://github.com/MakrisJr>
+pkgname=rclone-seamless-git
+_name=rclone-seamless
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Background two-way sync for rclone remotes with systemd timers, shutdown/wake sync and a tray icon"
+arch=('any')
+url="https://github.com/MakrisJr/rclone-seamless"
+license=('GPL-3.0-or-later')
+depends=('python' 'python-pyqt6' 'rclone' 'libnotify' 'systemd')
+makedepends=('git' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+provides=("$_name")
+conflicts=("$_name")
+source=("$_name::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_name"
+  local v
+  v=$(python -c "import re;print(re.search(r'__version__ = \"(.+?)\"', open('src/rclone_seamless/__init__.py').read())[1])")
+  printf "%s.r%s.g%s" "$v" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$_name"
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd "$_name"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+
+  # systemd user units, pointing at the packaged command
+  PYTHONPATH=src python -c "
+from pathlib import Path
+from rclone_seamless.units import write_units
+write_units(Path('$pkgdir/usr/lib/systemd/user'), '/usr/bin/$_name')
+"
+  install -Dm644 "src/rclone_seamless/data/$_name.desktop" "$pkgdir/usr/share/applications/$_name.desktop"
+  install -Dm644 "src/rclone_seamless/data/$_name.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_name.svg"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$_name/README.md"
+}

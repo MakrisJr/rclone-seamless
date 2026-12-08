@@ -1,0 +1,175 @@
+# rclone-seamless
+
+Background two-way sync for [rclone](https://rclone.org) remotes on Linux, built on
+`rclone bisync` and systemd. It works with OneDrive, Google Drive, Dropbox, Nextcloud, S3,
+Proton Drive and any other rclone backend, and adds a system tray icon to control it.
+
+The aim is to make a cloud folder on Linux feel like the official clients on Windows and macOS:
+files sync on their own, the last changes are saved before shutdown, and a tray icon shows
+the state.
+
+## Features
+
+- **Automatic sync** of one or more folder pairs, every 10 minutes by default (set per pair).
+- **Sync at logout, shutdown and reboot.** A notification explains why shutdown is waiting.
+  It never stops the shutdown: a dead or stalled connection is abandoned quickly, and anything
+  left over syncs at the next login.
+- **Sync after waking from sleep**, as soon as the network is back.
+- **Tray icon** with:
+  - a badge for syncing, failed and paused;
+  - left-click to sync now;
+  - **Sync, then sleep**, which suspends only after a successful sync;
+  - open the folder, view the live log, pause automatic sync, edit settings.
+- **Safe by default:**
+  - an `RCLONE_TEST` marker must exist on both sides, so it never syncs against an empty or
+    unmounted folder;
+  - conflicts keep both copies (`file.conflict1`);
+  - interrupted runs recover on their own;
+  - rclone's built-in limit stops any run that would delete more than half the files;
+  - one sync per pair at a time: timer, manual, wake and shutdown runs wait for each other.
+- **Plain systemd user units.** No custom daemon, logs go to the journal, and you can inspect
+  everything with `systemctl --user`.
+
+Tested on KDE Plasma 6 (Wayland). It should work on any desktop with a StatusNotifierItem tray
+(GNOME needs the AppIndicator extension) and on any systemd-based distro.
+
+## Why there's no automatic sync *before* sleep
+
+When the system goes to sleep, NetworkManager takes the network down as soon as logind announces
+it. That is the same moment any "delay sleep" hook gets told, so a sync started then races the
+network going away and usually loses. Use **Sync, then sleep** from the tray instead: it syncs
+first and suspends only once the sync has finished.
+
+## Install
+
+### Arch Linux (AUR)
+
+```bash
+paru -S rclone-seamless-git
+```
+
+A PKGBUILD is in [`packaging/arch`](packaging/arch/PKGBUILD).
+
+### Anywhere else (pipx)
+
+Requirements: Python ≥ 3.11, rclone, systemd, `notify-send` (libnotify). PyQt6 comes from pip,
+or use your distro's package.
+
+```bash
+pipx install git+https://github.com/MakrisJr/rclone-seamless.git
+```
+
+## Quick start
+
+1. Create an rclone remote if you don't have one, for example for OneDrive:
+   ```bash
+   rclone config
+   ```
+2. Write an example config and edit it:
+   ```bash
+   rclone-seamless init
+   ```
+   ```bash
+   $EDITOR ~/.config/rclone-seamless/config.toml
+   ```
+3. Run the first sync and start everything:
+   ```bash
+   rclone-seamless setup
+   ```
+
+   For each pair, `setup` checks the remote, creates the `RCLONE_TEST` markers, previews the
+   first sync and asks before running it. The first sync merges both sides and deletes nothing.
+   It then installs and starts the systemd units and the tray icon.
+
+After editing the config, run `rclone-seamless apply`.
+
+## Configuration
+
+`~/.config/rclone-seamless/config.toml`:
+
+```toml
+[general]
+interval = "10min"          # systemd time span: 5min, 1h, ...
+sync_on_shutdown = true
+sync_on_wake = true
+notify_on_failure = true
+tray = true
+# icon = "folder-cloud"     # any theme icon name; default is the bundled icon
+
+[[pair]]
+name = "onedrive"           # used in unit names: a-z 0-9 - _
+local = "~/OneDrive"
+remote = "onedrive:Documents"
+# interval = "5min"
+# check_access = true
+# conflict_resolve = "newer"   # none | newer | older | larger | smaller | path1 | path2
+# extra_args = ["--exclude", "*.tmp"]
+
+[[pair]]
+name = "photos"
+local = "~/Pictures/Cloud"
+remote = "gdrive:Photos"
+interval = "30min"
+```
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `rclone-seamless init` | Write an example config |
+| `rclone-seamless setup [PAIR…] [--yes]` | First sync, then install and start the services |
+| `rclone-seamless apply` | Update the services after editing the config |
+| `rclone-seamless sync NAME` / `--all` | Sync now in the foreground. `--dry-run` previews; extra rclone flags go after `--` |
+| `rclone-seamless status` | Last result and next run for each pair |
+| `rclone-seamless uninstall` | Stop and remove the services. Config and files are kept |
+
+## How it works
+
+| Unit | Purpose |
+| --- | --- |
+| `rclone-seamless@NAME.service` | One `rclone bisync` run for a pair |
+| `rclone-seamless@NAME.timer` | Runs it 1 min after login, then every *interval* |
+| `rclone-seamless-shutdown@NAME.service` | Does nothing at start. Its stop action is the final sync at logout or shutdown, ordered before the desktop shell exits so the notification is visible |
+| `rclone-seamless-wake.service` | Listens for resume from sleep on logind, waits for the network, then starts a sync |
+| `rclone-seamless-tray.service` | The tray icon |
+
+Logs:
+
+```bash
+journalctl --user -u 'rclone-seamless*'
+```
+
+### Giving the shutdown sync more time
+
+systemd gives your whole user session **2 minutes** to stop at shutdown, and that also limits the
+final sync. To allow up to 30 minutes, which is systemd's own hard limit for a shutdown, run once:
+
+```bash
+sudo mkdir -p /etc/systemd/system/user@.service.d
+```
+```bash
+printf '[Service]\nTimeoutStopSec=30min\n' | sudo tee /etc/systemd/system/user@.service.d/rclone-seamless-timeout.conf
+```
+```bash
+sudo systemctl daemon-reload
+```
+
+This applies to every user service, so another service that hangs at shutdown could also delay
+it by up to 30 minutes instead of 2.
+
+## Things to know
+
+- `rclone bisync` is one of rclone's newer commands. Keep backups of anything irreplaceable, and
+  preview with `rclone-seamless sync NAME --dry-run` when in doubt.
+- **Don't sync live databases** that an app keeps open: a Zotero or Thunderbird profile, browser
+  profiles, `.sqlite` files in use. Sync tools copy them mid-write. Sync exports or attachments
+  instead. For example, keep Zotero's data directory local and put only linked attachments in
+  the synced folder.
+- If a run ever stops with "must run --resync", check what changed with `--dry-run` and then run:
+  ```bash
+  rclone-seamless sync NAME -- --resync
+  ```
+
+## License
+
+GPL-3.0-or-later. Not affiliated with rclone, Microsoft, Google or any storage provider.

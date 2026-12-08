@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Seamless rclone
+GenericName=Cloud folder sync
+Comment=Background two-way sync for rclone remotes (OneDrive, Google Drive, Dropbox, …)
+Icon=rclone-seamless
+Exec=systemctl --user start rclone-seamless-tray.service
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=rclone;sync;cloud;onedrive;dropbox;gdrive;bisync;

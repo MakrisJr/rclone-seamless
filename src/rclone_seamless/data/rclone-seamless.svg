@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="c" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5dade2"/>
+      <stop offset="1" stop-color="#2e86c1"/>
+    </linearGradient>
+  </defs>
+  <!-- cloud -->
+  <path d="M18 50h30a12 12 0 0 0 1.5-23.9A16 16 0 0 0 19 24.5 13 13 0 0 0 18 50z" fill="url(#c)"/>
+  <!-- two-way arrows -->
+  <g fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M24 33h16"/><path d="M35 28l5 5-5 5"/>
+    <path d="M40 42H24"/><path d="M29 37l-5 5 5 5"/>
+  </g>
+</svg>
