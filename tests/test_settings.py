@@ -94,7 +94,7 @@ class WindowTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self._env = dict(os.environ)
         os.environ.update(XDG_CONFIG_HOME=str(self.tmp / "cfg"), XDG_CACHE_HOME=str(self.tmp / "cache"),
-                          XDG_RUNTIME_DIR=str(self.tmp))
+                          XDG_STATE_HOME=str(self.tmp / "state"), XDG_RUNTIME_DIR=str(self.tmp))
         # never touch the real systemd or show notifications from tests
         self.patches = [mock.patch("rclone_seamless.units.apply"),
                         mock.patch("rclone_seamless.units.systemctl"),

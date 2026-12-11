@@ -7,10 +7,11 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from rclone_seamless import config, sync, units  # noqa: E402
+from rclone_seamless import config, status, sync, units  # noqa: E402
 from rclone_seamless.config import ConfigError  # noqa: E402
 
 HAVE_RCLONE = shutil.which("rclone") is not None
@@ -85,6 +86,73 @@ class CommandTests(unittest.TestCase):
         self.assertIn("--contimeout", sync.bisync_command(s, s.pairs[0], shutdown=True))
 
 
+class StatusTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self._env = dict(os.environ)
+        os.environ["XDG_STATE_HOME"] = str(self.tmp / "state")
+        os.environ["XDG_RUNTIME_DIR"] = str(self.tmp)
+        self.patches = [mock.patch("rclone_seamless.notify.send"),
+                        mock.patch.object(sync, "SHUTDOWN_MIN_SHOW_S", 0)]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        os.environ.clear()
+        os.environ.update(self._env)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_round_trip_keeps_last_success(self):
+        self.assertIsNone(status.read("a"))
+        self.assertEqual(status.describe(None), "never synced")
+        status.write("a", status.SYNCED, now=1000)
+        status.write("a", status.FAILED, rc=2, now=2000)
+        rec = status.read("a")
+        self.assertEqual((rec.outcome, rec.time, rec.last_synced, rec.rc), (status.FAILED, 2000, 1000, 2))
+        status.write("a", status.OFFLINE, now=3000)
+        rec = status.read("a")
+        self.assertEqual((rec.outcome, rec.last_synced, rec.rc), (status.OFFLINE, 1000, 0))
+        self.assertIn("last synced", status.describe(rec))
+        status.forget("a")
+        self.assertIsNone(status.read("a"))
+
+    def test_corrupt_file_is_ignored(self):
+        status.state_dir().mkdir(parents=True)
+        status.path("a").write_text("{not json")
+        self.assertIsNone(status.read("a"))
+
+    def test_merge_with_systemd(self):
+        ok = status.Record(status.SYNCED, 1000, 1000)
+        self.assertIs(status.merge(ok, False, 0, 0), ok)           # nothing since boot: trust the file
+        self.assertIs(status.merge(ok, True, 900, 1000), ok)       # that failure is older than the file
+        crashed = status.merge(ok, True, 1500, 1600)               # failed without writing the file
+        self.assertEqual((crashed.outcome, crashed.time, crashed.last_synced), (status.FAILED, 1600, 1000))
+        self.assertEqual(status.merge(None, True, 10, 20).outcome, status.FAILED)
+        self.assertEqual(status.merge(None, False, 10, 20), status.Record(status.SYNCED, 20, 20))
+        self.assertIsNone(status.merge(None, False, 0, 0))
+
+    def test_offline_skip_is_recorded_not_reported_as_synced(self):
+        s = parse('[general]\nnotify_on_failure=false\n[[pair]]\nname="a"\nlocal="/x"\nremote="r:x"')
+        with mock.patch.object(sync, "has_network", return_value=False), \
+                mock.patch.object(sync.subprocess, "call") as call:
+            self.assertEqual(sync.run(s, s.pairs[0]), 0)
+        call.assert_not_called()
+        self.assertEqual(status.read("a").outcome, status.OFFLINE)
+
+    def test_run_records_rclone_result(self):
+        s = parse('[general]\nnotify_on_failure=false\n[[pair]]\nname="a"\nlocal="/x"\nremote="r:x"')
+        with mock.patch.object(sync, "has_network", return_value=True), \
+                mock.patch.object(sync.subprocess, "call", return_value=0):
+            sync.run(s, s.pairs[0])
+        self.assertEqual(status.read("a").outcome, status.SYNCED)
+        with mock.patch.object(sync, "has_network", return_value=True), \
+                mock.patch.object(sync.subprocess, "call", return_value=7):
+            self.assertEqual(sync.run(s, s.pairs[0], shutdown=True), 0)  # shutdown never fails...
+        self.assertEqual(status.read("a").rc, 7)                          # ...but the failure is kept
+
+
 class UnitTests(unittest.TestCase):
     def test_templates(self):
         t = units.templates("/usr/bin/rclone-seamless")
@@ -145,6 +213,7 @@ class EndToEndTests(unittest.TestCase):
         self._env = dict(os.environ)
         os.environ["XDG_RUNTIME_DIR"] = str(self.tmp)
         os.environ["XDG_CACHE_HOME"] = str(self.tmp / "cache")  # keep bisync state out of ~/.cache
+        os.environ["XDG_STATE_HOME"] = str(self.tmp / "state")
         self.settings = parse(f'[general]\nnotify_on_failure=false\n'
                               f'[[pair]]\nname="t"\nlocal="{self.local}"\nremote="{self.remote}"')
         self.pair = self.settings.pairs[0]
@@ -172,6 +241,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(sync.run(self.settings, self.pair), 0)
         self.assertTrue((self.remote / "new.txt").exists())
         self.assertFalse((self.local / "from-remote.txt").exists())
+        self.assertEqual(status.read("t").outcome, status.SYNCED)
 
     def test_check_access_blocks_missing_marker(self):
         from rclone_seamless.cli import setup_pair
@@ -179,6 +249,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertTrue(setup_pair(self.settings, self.pair, assume_yes=True))
         (self.remote / "RCLONE_TEST").unlink()   # e.g. the remote folder got emptied
         self.assertNotEqual(sync.run(self.settings, self.pair), 0)
+        self.assertEqual(status.read("t").outcome, status.FAILED)
 
 
 if __name__ == "__main__":

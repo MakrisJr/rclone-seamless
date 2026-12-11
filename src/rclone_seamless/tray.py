@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from datetime import datetime
 from importlib import resources
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
@@ -11,7 +10,7 @@ from PyQt6.QtDBus import QDBusConnection, QDBusInterface
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import APP_ID, desktop, notify
+from . import APP_ID, desktop, notify, status
 from .config import ConfigError, Pair, Settings, config_path, load
 
 POLL_MS = 1500
@@ -56,6 +55,9 @@ class UnitWatch:
     def finished_ts(self) -> int:
         return int(self.get("Unit", "InactiveEnterTimestamp") or 0)
 
+    def started_ts(self) -> int:
+        return int(self.get("Unit", "InactiveExitTimestamp") or 0)
+
     def result(self) -> str | None:
         return self.get("Service", "Result")
 
@@ -66,8 +68,12 @@ class PairState:
         self.svc = UnitWatch(f"rclone-seamless@{pair.name}.service")
         self.timer = UnitWatch(f"rclone-seamless@{pair.name}.timer")
         self.running = False
-        self.last_ts = 0
-        self.last_result: str | None = None
+        self.last_ts = 0           # systemd: when the service last finished (µs); 0 = not since boot
+        self.started_ts = 0        # systemd: when that run started (µs)
+        self.unit_failed = False   # systemd: that run failed
+        self.file_mtime: int | None = None
+        self.file_record: status.Record | None = None
+        self.record: status.Record | None = None  # what to show: the status file, checked against systemd
         self.request_baseline: int | None = None  # set while a run we asked for is pending
         self.queued = False                       # asked while busy: run again afterwards
         self.refresh()
@@ -78,22 +84,34 @@ class PairState:
             ts = self.svc.finished_ts()
             if ts != self.last_ts:
                 self.last_ts = ts
-                self.last_result = self.svc.result() if ts else None
+                self.started_ts = self.svc.started_ts() if ts else 0
+                self.unit_failed = bool(ts) and self.svc.result() not in (None, "success")
+        # The status file is also written by runs the tray doesn't watch (shutdown, first sync).
+        try:
+            mtime = status.path(self.pair.name).stat().st_mtime_ns
+        except OSError:
+            mtime = None
+        if mtime != self.file_mtime:
+            self.file_mtime = mtime
+            self.file_record = status.read(self.pair.name)
+        self.record = status.merge(self.file_record, self.unit_failed,
+                                   self.started_ts / 1e6, self.last_ts / 1e6)
 
     @property
     def failed(self) -> bool:
-        return bool(self.last_ts) and self.last_result not in (None, "success")
+        return self.record is not None and self.record.outcome == status.FAILED
+
+    @property
+    def offline(self) -> bool:
+        return self.record is not None and self.record.outcome == status.OFFLINE
+
 
     @property
     def busy(self) -> bool:
         return self.running or self.request_baseline is not None or self.queued
 
     def when(self) -> str:
-        if not self.last_ts:
-            return "never synced"
-        t = datetime.fromtimestamp(self.last_ts / 1e6)
-        fmt = "%H:%M" if t.date() == datetime.now().date() else "%d %b %H:%M"
-        return ("failed " if self.failed else "synced ") + t.strftime(fmt)
+        return status.describe(self.record)
 
     def start(self):
         if self.running or self.request_baseline is not None:
@@ -102,16 +120,17 @@ class PairState:
         self.request_baseline = self.svc.finished_ts()
         systemctl("start", "--no-block", self.svc.unit)
 
-    def poll_request(self) -> bool | None:
-        """Returns True/False (success) once the run we asked for has finished, else None."""
+    def poll_request(self) -> str | None:
+        """Returns the outcome (status.SYNCED/FAILED/OFFLINE) once the run we asked for has
+        finished, else None."""
         if self.request_baseline is not None and not self.running and self.last_ts != self.request_baseline:
             self.request_baseline = None
-            ok = not self.failed
+            outcome = self.record.outcome if self.record else status.SYNCED
             if self.queued:
                 self.queued = False
                 self.start()
-                return None if self.request_baseline is not None else ok
-            return ok
+                return None if self.request_baseline is not None else outcome
+            return outcome
         if self.queued and self.request_baseline is None and not self.running:
             self.queued = False
             self.start()
@@ -176,6 +195,7 @@ class Tray:
         self.settings_window = None
         self.sleep_pending: set[str] | None = None  # pairs that must finish before suspending
         self.sleep_ok = True
+        self.sleep_offline = False
         self.tray = QSystemTrayIcon()
         self.tray.activated.connect(self.on_activated)
         self.load_settings(settings)
@@ -243,6 +263,7 @@ class Tray:
         self.pause.setChecked(paused)
         busy = any(ps.busy for ps in self.pairs)
         failed = [ps for ps in self.pairs if ps.failed]
+        offline = [ps for ps in self.pairs if ps.offline]
 
         if busy:
             key = "syncing"
@@ -250,12 +271,15 @@ class Tray:
         elif failed:
             key = "failed"
             text = "Sync failed: " + ", ".join(ps.pair.name for ps in failed)
+        elif offline:
+            key, text = None, "No network: " + ", ".join(ps.pair.name for ps in offline)
         elif paused:
             key, text = "paused", "Automatic sync paused"
         else:
             key, text = None, "Up to date"
         if len(self.pairs) == 1 and not busy:
-            text += f" · {self.pairs[0].when()}"
+            when = self.pairs[0].when()
+            text = when[0].upper() + when[1:] if offline else f"{text} · {when}"
         for ps in self.pairs:
             if ps.pair.name in self.pair_menus:
                 state = "syncing…" if ps.busy else ps.when()
@@ -269,22 +293,30 @@ class Tray:
         self.tray.setToolTip(f"Seamless rclone\n{tip}")
         self.status.setText(text)
 
-    def on_pair_finished(self, ps: PairState, ok: bool):
+    def on_pair_finished(self, ps: PairState, outcome: str):
         if self.sleep_pending is not None and ps.pair.name in self.sleep_pending:
             self.sleep_pending.discard(ps.pair.name)
-            self.sleep_ok &= ok
+            self.sleep_ok &= outcome == status.SYNCED
+            self.sleep_offline |= outcome == status.OFFLINE
             if not self.sleep_pending:
                 self.sleep_pending = None
                 if self.sleep_ok:
                     notify.send("Synced", "Going to sleep now.", transient=True)
                     QTimer.singleShot(1500, suspend_now)
+                elif self.sleep_offline:
+                    notify.send("No network — not going to sleep",
+                                "Nothing was synced. Connect and try again, or sleep as usual.",
+                                icon="dialog-warning", urgency="critical")
                 else:
                     notify.send("Sync failed — not going to sleep",
                                 "Check the sync log from the tray menu, or sleep as usual.",
                                 icon="dialog-warning", urgency="critical")
             return
-        if ok:
+        if outcome == status.SYNCED:
             notify.send(f"{ps.pair.name} synced", "Everything is up to date.", transient=True)
+        elif outcome == status.OFFLINE:
+            notify.send(f"{ps.pair.name}: not synced", "No network. The next scheduled run will try again.",
+                        icon="network-offline", transient=True)
         # failures already raise a notification from the sync command itself
 
     # ----- actions -----
@@ -300,6 +332,7 @@ class Tray:
     def sync_then_sleep(self):
         self.sleep_pending = {ps.pair.name for ps in self.pairs}
         self.sleep_ok = True
+        self.sleep_offline = False
         self.sync_now()
 
     def toggle_pause(self):

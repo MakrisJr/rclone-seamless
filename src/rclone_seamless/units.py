@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import APP_ID, HOMEPAGE
+from . import status
 from .config import Settings
 
 SYSTEM_UNIT_DIRS = [Path("/usr/lib/systemd/user"), Path("/etc/systemd/user")]
@@ -205,6 +206,7 @@ def apply(settings: Settings, *, start: bool = True, log=print, from_tray: bool 
     for name in instances("rclone-seamless@", ".timer") - wanted.keys():
         disable(f"rclone-seamless@{name}.timer")
         shutil.rmtree(udir / f"rclone-seamless@{name}.timer.d", ignore_errors=True)
+        status.forget(name)
     for name in instances("rclone-seamless-shutdown@", ".service") - wanted.keys():
         disable(f"rclone-seamless-shutdown@{name}.service")
 

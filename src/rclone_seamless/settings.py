@@ -10,7 +10,6 @@ import re
 import shlex
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
@@ -22,7 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_ID, desktop, notify, pairsetup, units
+from . import APP_ID, desktop, notify, pairsetup, status, units
 from .config import (CONFLICT_CHOICES, NAME_RE, ConfigError, Pair, Settings, config_path, load,
                      minutes_span, save, timespan_minutes)
 
@@ -401,20 +400,23 @@ def _display_path(p: Path) -> str:
 
 
 def last_sync_text(name: str) -> str:
-    out = units.systemctl("show", f"rclone-seamless@{name}.service", "-p", "Result",
-                          "-p", "InactiveEnterTimestamp", "-p", "ActiveState").stdout
+    out = units.systemctl("show", "--timestamp=unix", f"rclone-seamless@{name}.service", "-p", "Result",
+                          "-p", "InactiveEnterTimestamp", "-p", "InactiveExitTimestamp",
+                          "-p", "ActiveState").stdout
     info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
     if info.get("ActiveState") in ("activating", "active"):
         return "syncing now…"
-    ts = info.get("InactiveEnterTimestamp", "").strip()
-    if not ts:
-        return "not synced yet"
-    try:
-        t = datetime.strptime(" ".join(ts.split()[1:3]), "%Y-%m-%d %H:%M:%S")
-        when = t.strftime("%H:%M") if t.date() == datetime.now().date() else t.strftime("%d %b %H:%M")
-    except ValueError:
-        when = ts
-    return ("synced " if info.get("Result") == "success" else "failed ") + when
+
+    def ts(key: str) -> float:
+        try:
+            return float(info.get(key, "").strip().lstrip("@") or 0)
+        except ValueError:
+            return 0
+
+    finished = ts("InactiveEnterTimestamp")
+    unit_failed = bool(finished) and info.get("Result", "success") != "success"
+    rec = status.merge(status.read(name), unit_failed, ts("InactiveExitTimestamp"), finished)
+    return "not synced yet" if rec is None else status.describe(rec)
 
 
 # ---------------------------------------------------------------- main window

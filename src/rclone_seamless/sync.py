@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import APP_ID, notify
+from . import APP_ID, notify, status
 from .config import Pair, Settings
 
 # Flags used for every run. Chosen for safety:
@@ -115,6 +115,7 @@ def run(settings: Settings, pair: Pair, extra: list[str] | None = None, shutdown
         if not pair.remote_is_local_path and not has_network():
             print("No network; skipping. The next scheduled run will sync.", flush=True)
             rc = 0
+            status.write(pair.name, status.OFFLINE)
         else:
             cmd = bisync_command(settings, pair, extra, shutdown)
             print("+ " + " ".join(cmd), flush=True)
@@ -124,6 +125,7 @@ def run(settings: Settings, pair: Pair, extra: list[str] | None = None, shutdown
                 print(f"rclone not found ({settings.rclone}); install rclone or set [general] rclone",
                       file=sys.stderr)
                 rc = 127
+            status.write(pair.name, status.SYNCED if rc == 0 else status.FAILED, rc)
 
     if shutdown:
         if note_id:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import subprocess
 
 from .config import Pair, Settings
+from . import status
 from . import sync as syncmod
 
 
@@ -86,5 +87,8 @@ def run_resync(settings: Settings, pair: Pair, capture: bool = False) -> tuple[i
     cmd = syncmod.bisync_command(settings, pair, ["--resync"])
     if capture:
         r = subprocess.run(cmd, capture_output=True, text=True)
-        return r.returncode, r.stdout + r.stderr
-    return subprocess.call(cmd), ""
+        rc, out = r.returncode, r.stdout + r.stderr
+    else:
+        rc, out = subprocess.call(cmd), ""
+    status.write(pair.name, status.SYNCED if rc == 0 else status.FAILED, rc)
+    return rc, out
